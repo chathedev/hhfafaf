@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Claim & Configure Email — Generator</title>
+  <style>
+    :root{--bg:#0f172a;--fg:#e5e7eb;--muted:#94a3b8;--accent:#22c55e;--card:#111827;--line:#1f2937}
+    html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,Segoe UI,Roboto,Inter,Arial}
+    .wrap{max-width:1100px;margin:0 auto;padding:24px}
+    h1{font-size:clamp(22px,3vw,32px);margin:0 0 12px}
+    .sub{color:var(--muted);margin-bottom:24px}
+    .grid{display:grid;gap:16px}
+    @media(min-width:980px){.grid{grid-template-columns:1.2fr .8fr}}
+    .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+    label{display:block;font-size:13px;color:var(--muted);margin:6px 0}
+    input,textarea,select{width:100%;box-sizing:border-box;background:#0b1220;color:var(--fg);border:1px solid #243244;border-radius:10px;padding:10px 12px}
+    textarea{min-height:130px;resize:vertical}
+    .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .btn{display:inline-flex;align-items:center;gap:10px;background:#16a34a;color:#07120a;border:0;border-radius:12px;padding:10px 14px;font-weight:700;cursor:pointer}
+    .btn.secondary{background:#334155;color:#e5e7eb}
+    .btn.warn{background:#f59e0b;color:#0b0b0b}
+    .btn:disabled{opacity:.5;cursor:not-allowed}
+    .muted{color:var(--muted)}
+    .kbd{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#0b1220;border:1px solid #243244;border-radius:6px;padding:2px 6px}
+    .stack{display:flex;flex-direction:column;gap:10px}
+    .list{font-family:ui-monospace,Menlo,monospace;white-space:pre-wrap;background:#0b1220;border:1px dashed #243244;border-radius:10px;padding:10px}
+    .footer{margin-top:16px;color:var(--muted);font-size:12px}
+    .pill{display:inline-block;border:1px solid #243244;padding:6px 10px;border-radius:999px;color:#cbd5e1}
+  </style>
+  <!-- JSZip + FileSaver for ZIP downloads -->
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/file-saver@2.0.5/dist/FileSaver.min.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <h1>Claim & Configure Email — Generator</h1>
+  <div class="sub">Give users a one‑click setup: Windows gets Outlook + auto‑archive, iPhone gets a ready <span class="kbd">.mobileconfig</span>. You just paste emails and share the download links.</div>
+
+  <div class="grid">
+    <!-- Left: inputs -->
+    <div class="card">
+      <div class="row">
+        <div>
+          <label>Brand display name</label>
+          <input id="brand" placeholder="YourBrand" value="YourBrand" />
+        </div>
+        <div>
+          <label>Domain</label>
+          <input id="domain" placeholder="example.com" />
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <label>IMAP host</label>
+          <input id="imapHost" value="imap.mxroute.com" />
+        </div>
+        <div>
+          <label>SMTP host</label>
+          <input id="smtpHost" value="smtp.mxroute.com" />
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <label>IMAP port</label>
+          <input id="imapPort" value="993" />
+        </div>
+        <div>
+          <label>SMTP port</label>
+          <input id="smtpPort" value="465" />
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <label>Archive threshold (days)</label>
+          <input id="archiveDays" value="90" />
+        </div>
+        <div>
+          <label>PST path (Windows)</label>
+          <input id="pstPath" value="C:\\Users\\%USERNAME%\\Documents\\Outlook Files" />
+        </div>
+      </div>
+
+      <label>Emails to provision (one per line). Format options:
+        <span class="pill">user@domain</span> or <span class="pill">Full Name &lt;user@domain&gt;</span>
+      </label>
+      <textarea id="emails" placeholder="jane@acme.com
+John Smith <john@acme.com>
+...\n"></textarea>
+
+      <div class="stack">
+        <button class="btn" id="buildAll">Build downloads for all</button>
+        <button class="btn secondary" id="clearList">Clear list</button>
+        <div class="muted">After building, per‑user download buttons appear on the right. iPhone gets <span class="kbd">.mobileconfig</span>. Windows gets a ZIP with <span class="kbd">.prf</span> + <span class="kbd">.reg</span> + <span class="kbd">README.txt</span>.</div>
+      </div>
+    </div>
+
+    <!-- Right: results -->
+    <div class="card" id="results">
+      <div class="muted">Nothing built yet. Paste emails and click <b>Build downloads for all</b>.</div>
+    </div>
+  </div>
+
+  <div class="footer">Detected OS: <span id="os"></span> — we’ll highlight the best option for the user.</div>
+</div>
+
+<script>
+(function(){
+  const $ = sel => document.querySelector(sel);
+  const results = $('#results');
+
+  // OS detection for hinting
+  function detectOS(){
+    const ua = navigator.userAgent.toLowerCase();
+    if(/windows/.test(ua)) return 'Windows';
+    if(/iphone|ipad|ipod/.test(ua)) return 'iOS';
+    if(/android/.test(ua)) return 'Android';
+    if(/mac os x/.test(ua)) return 'macOS';
+    return 'Other';
+  }
+  $('#os').textContent = detectOS();
+
+  // Utility: parse “Full Name <email@x>” or plain email
+  function parseLine(line){
+    line = line.trim();
+    if(!line) return null;
+    const m = line.match(/^([^<]+)<([^>]+)>$/);
+    if(m){
+      return { display: m[1].trim(), email: m[2].trim() };
+    }
+    return { display: line.split('@')[0], email: line };
+  }
+
+  function escRegString(s){
+    return s.replace(/\\/g,'\\\\');
+  }
+
+  function prfTemplate({email, display, imapHost, imapPort, smtpHost, smtpPort}){
+    return `; Outlook Profile for ${email}\n\n[General]\nCustom=1\nProfileName=MXR-${email}\nDefaultProfile=Yes\nOverwriteProfile=Yes\n\n[Service List]\nService1=IMAP\nService2=SMTP\n\n[Service1]\nAccountName=${email}\nDisplayName=${display}\nEmailAddress=${email}\nIMAP_Server=${imapHost}\nIMAP_UserName=${email}\nIMAP_Use_SPA=0\nIMAP_SSL=1\nIMAP_Port=${imapPort}\nRootFolder=\nSMTP_DisplayName=${display}\nSMTP_Address=${email}\nSMTP_Server=${smtpHost}\nSMTP_UserName=${email}\nSMTP_Use_SPA=0\nSMTP_SSL=1\nSMTP_Port=${smtpPort}\nReplyToAddress=\nDeliveryStore=Yes\n\n[Service2]\n; required stub\n`;
+  }
+
+  // ArchiveDays REG: 0x5A (90) etc. We’ll write decimal via dword.
+  function regTemplate({email, pstPath, archiveDays}){
+    const safePst = escRegString(pstPath);
+    const pstFile = escRegString(pstPath + `\\\\Archive_${email.replace(/[@.]/g,'_')}.pst`);
+    // DWORD are hex in reg; convert
+    const hexDays = Number(archiveDays).toString(16).padStart(8,'0');
+    return `Windows Registry Editor Version 5.00\n\n[HKEY_CURRENT_USER\\Software\\Microsoft\\Office\\16.0\\Outlook\\Preferences]\n\"DoAging\"=dword:00000001\n\"ArchivePeriod\"=dword:${hexDays}\n\"ArchiveIgnoreLastModified\"=dword:00000001\n\"PSTPath\"=\"${safePst}\"\n\"ArchiveFile\"=\"${pstFile}\"\n\"ArchivePrompt\"=dword:00000000\n`;
+  }
+
+  function readmeTemplate({brand, email, archiveDays}){
+    return `=== ${brand} — Outlook auto‑archive setup ===\n\nUser: ${email}\n\n1) Double‑click the REG file to enable AutoArchive (no prompts).\n2) Double‑click the PRF to open Outlook and add the account.\n3) Enter your password when prompted.\n\nAuto‑archive moves mail older than ${archiveDays} days into a local PST and keeps server storage small.\nPST location: Documents/Outlook Files/Archive_${email.replace(/[@.]/g,'_')}.pst\n`;
+  }
+
+  function mobileconfigTemplate({brand, email, imapHost, imapPort, smtpHost, smtpPort}){
+    const uuid = crypto.randomUUID();
+    const uuidRoot = crypto.randomUUID();
+    return `<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>PayloadContent</key>\n  <array>\n    <dict>\n      <key>EmailAccountDescription</key><string>${email}</string>\n      <key>EmailAccountType</key><string>EmailTypeIMAP</string>\n      <key>EmailAddress</key><string>${email}</string>\n      <key>IncomingMailServerHostName</key><string>${imapHost}</string>\n      <key>IncomingMailServerPortNumber</key><integer>${imapPort}</integer>\n      <key>IncomingMailServerUseSSL</key><true/>\n      <key>IncomingMailServerUsername</key><string>${email}</string>\n      <key>OutgoingMailServerHostName</key><string>${smtpHost}</string>\n      <key>OutgoingMailServerPortNumber</key><integer>${smtpPort}</integer>\n      <key>OutgoingMailServerUseSSL</key><true/>\n      <key>OutgoingMailServerUsername</key><string>${email}</string>\n      <key>OutgoingPasswordSameAsIncoming</key><true/>\n      <key>PayloadDescription</key><string>IMAP account</string>\n      <key>PayloadDisplayName</key><string>${email}</string>\n      <key>PayloadIdentifier</key><string>com.${brand.replace(/\s+/g,'').toLowerCase()}.email.${email.replace(/[@.]/g,'')}</string>\n      <key>PayloadType</key><string>com.apple.mail.managed</string>\n      <key>PayloadUUID</key><string>${uuid}</string>\n      <key>PayloadVersion</key><integer>1</integer>\n    </dict>\n  </array>\n  <key>PayloadDisplayName</key><string>${brand} Email</string>\n  <key>PayloadIdentifier</key><string>com.${brand.replace(/\s+/g,'').toLowerCase()}.email.root</string>\n  <key>PayloadType</key><string>Configuration</string>\n  <key>PayloadUUID</key><string>${uuidRoot}</string>\n  <key>PayloadVersion</key><integer>1</integer>\n</dict>\n</plist>`;
+  }
+
+  function createButtons(list){
+    results.innerHTML = '';
+    list.forEach(item => {
+      const row = document.createElement('div');
+      row.className = 'card';
+      row.style.padding = '12px';
+      const title = document.createElement('div');
+      title.innerHTML = `<b>${item.display}</b> <span class="muted">&lt;${item.email}&gt;</span>`;
+      const btns = document.createElement('div');
+      btns.style.display='flex';
+      btns.style.gap='10px';
+      btns.style.marginTop='10px';
+
+      const win = document.createElement('button');
+      win.className = 'btn';
+      win.textContent = 'Windows: Download Outlook kit (ZIP)';
+      if(detectOS()==='Windows') win.style.outline='2px solid #22c55e';
+
+      const ios = document.createElement('button');
+      ios.className = 'btn secondary';
+      ios.textContent = 'iPhone: Download mobileconfig';
+      if(detectOS()==='iOS') ios.style.outline='2px solid #22c55e';
+
+      const show = document.createElement('button');
+      show.className = 'btn warn';
+      show.textContent = 'Show server settings';
+
+      btns.appendChild(win); btns.appendChild(ios); btns.appendChild(show);
+      row.appendChild(title); row.appendChild(btns);
+
+      // Actions
+      win.addEventListener('click', async ()=>{
+        const brand = $('#brand').value.trim()||'YourBrand';
+        const archiveDays = Number($('#archiveDays').value||90);
+        const imapHost = $('#imapHost').value.trim();
+        const imapPort = Number($('#imapPort').value||993);
+        const smtpHost = $('#smtpHost').value.trim();
+        const smtpPort = Number($('#smtpPort').value||465);
+        const pstPath  = $('#pstPath').value.trim();
+
+        const prf = prfTemplate({email:item.email, display:item.display, imapHost, imapPort, smtpHost, smtpPort});
+        const reg = regTemplate({email:item.email, pstPath, archiveDays});
+        const readme = readmeTemplate({brand, email:item.email, archiveDays});
+
+        const zip = new JSZip();
+        const base = item.email.replace(/[@.]/g,'_');
+        zip.file(`${base}.prf`, prf);
+        zip.file(`${base}.reg`, reg);
+        zip.file(`README.txt`, readme);
+        const blob = await zip.generateAsync({type:'blob'});
+        saveAs(blob, `${base}_outlook_kit.zip`);
+      });
+
+      ios.addEventListener('click', ()=>{
+        const brand = $('#brand').value.trim()||'YourBrand';
+        const imapHost = $('#imapHost').value.trim();
+        const imapPort = Number($('#imapPort').value||993);
+        const smtpHost = $('#smtpHost').value.trim();
+        const smtpPort = Number($('#smtpPort').value||465);
+        const mobileconfig = mobileconfigTemplate({brand, email:item.email, imapHost, imapPort, smtpHost, smtpPort});
+        const blob = new Blob([mobileconfig], {type:'application/x-apple-aspen-config'});
+        saveAs(blob, `${item.email.replace(/[@.]/g,'_')}.mobileconfig`);
+      });
+
+      show.addEventListener('click', ()=>{
+        const imapHost = $('#imapHost').value.trim();
+        const imapPort = Number($('#imapPort').value||993);
+        const smtpHost = $('#smtpHost').value.trim();
+        const smtpPort = Number($('#smtpPort').value||465);
+        const txt = `Incoming (IMAP): ${imapHost}:${imapPort} (SSL)\nOutgoing (SMTP): ${smtpHost}:${smtpPort} (SSL)\nUsername: ${item.email}\nPassword: (user’s password)`;
+        alert(txt);
+      });
+
+      results.appendChild(row);
+    });
+  }
+
+  $('#buildAll').addEventListener('click', ()=>{
+    const lines = $('#emails').value.split(/\n+/).map(s=>s.trim()).filter(Boolean);
+    const parsed = lines.map(parseLine).filter(Boolean);
+    if(!parsed.length){
+      results.innerHTML = '<div class="muted">No valid addresses found.</div>';
+      return;
+    }
+    createButtons(parsed);
+  });
+
+  $('#clearList').addEventListener('click', ()=>{
+    $('#emails').value='';
+    results.innerHTML = '<div class="muted">Cleared.</div>';
+  });
+})();
+</script>
+</body>
+</html>
